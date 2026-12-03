@@ -4,12 +4,15 @@
 #   * Dispatch-only. The recording step must not ride the same tag push as the publish
 #     jobs: they run in parallel, so a record could claim a version whose Maven, PyPI or
 #     Go artifact never landed. The artifact gate below is the replacement.
-#   * It never creates a tag and never publishes an artifact.
-#   * Writes are serialized by one shared concurrency group. Promoting "Latest" is a
-#     read-modify-write on a repository-wide slot, so a per-tag group (and github.ref,
-#     which is the default branch for a dispatch) is not enough.
-#   * Records are written by the built-in GITHUB_TOKEN. Runs created by that token do not
-#     chain into catalog-api.yml / common.yml, which still subscribe to release:created.
+#   * Nothing in here creates a tag or publishes an artifact.
+#   * Reads and writes pass GH_TOKEN explicitly. `permissions: contents: write` grants the
+#     permission but does not hand the token to the gh CLI, and a swallowed read error
+#     would otherwise be planned as "no release object exists".
+#   * Writes share one concurrency group: promoting "Latest" is a read-modify-write on a
+#     repository-wide slot, so a per-tag group (and github.ref, which is the default branch
+#     for a dispatch) is not enough.
+#   * Records are written by the built-in GITHUB_TOKEN, which does not chain into
+#     catalog-api.yml / common.yml (those still subscribe to release:created).
 #   * dry_run defaults to true: decide, print, write nothing.
 name: Record GitHub Release
 
@@ -21,7 +24,7 @@ on:
         required: true
         type: string
       lines:
-        description: "Coordinates the record advertises and that must resolve (java,python,go)"
+        description: "Coordinates this record advertises and that must resolve (java,python,go)"
         required: false
         type: string
         default: "java,python,go"
@@ -61,6 +64,8 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
     steps:
       - name: Check out the repository
         uses: actions/checkout@v4
@@ -76,51 +81,55 @@ jobs:
           fi
           python3 .github/scripts/release_record.py classify --tag "$TAG"
 
+      - name: Read the existing release object and the current Latest
+        # Fails the run unless both reads are conclusive: only a confirmed 404 means absent.
+        id: state
+        env:
+          TAG: ${{ inputs.tag }}
+        run: >-
+          python3 .github/scripts/release_record.py state
+          --tag "$TAG" --repo "$GITHUB_REPOSITORY" --out /tmp/state.json
+
       - name: Check that the advertised artifacts resolve
         # Fail-closed by design: a -SNAPSHOT version has no Central/PyPI artifact, so
         # recording one needs the lines input narrowed on purpose, not a bypass.
         id: gate
         run: >-
           python3 .github/scripts/release_record.py gate
-          --module "$MODULE" --version "$VERSION" --lines "$LINES"
-          > /tmp/gate.json
+          --module "$MODULE" --version "$VERSION" --lines "$LINES" --out /tmp/gate.json
         env:
           MODULE: ${{ steps.cls.outputs.module }}
           VERSION: ${{ steps.cls.outputs.version }}
           LINES: ${{ inputs.lines }}
 
-      - name: Read the current release object and the current Latest
-        id: state
+      - name: Read the promotion floor from every registry of the module
+        # Independent of `lines`: narrowing the advertised coordinates must not narrow the
+        # evidence used to decide whether this version may hold Latest.
+        id: floor
+        run: >-
+          python3 .github/scripts/release_record.py floor
+          --module "$MODULE" --out /tmp/floor.json
         env:
-          TAG: ${{ inputs.tag }}
-        run: |
-          if gh release view "$TAG" --json tagName > /dev/null 2>&1; then
-            echo "exists=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "exists=false" >> "$GITHUB_OUTPUT"
-          fi
-          current=$(gh api "repos/${{ github.repository }}/releases/latest" --jq .tag_name 2>/dev/null || true)
-          echo "current_latest=$current" >> "$GITHUB_OUTPUT"
+          MODULE: ${{ steps.cls.outputs.module }}
 
       - name: Build the notes body
         id: notes
         env:
           TAG: ${{ inputs.tag }}
-        run: |
-          python3 .github/scripts/release_record.py notes --tag "$TAG" --out /tmp/release-notes.md
+          LINES: ${{ inputs.lines }}
+        run: >-
+          python3 .github/scripts/release_record.py notes
+          --tag "$TAG" --lines "$LINES" --out /tmp/release-notes.md
 
       - name: Plan the write
         id: plan
         env:
           TAG: ${{ inputs.tag }}
-          CURRENT_LATEST: ${{ steps.state.outputs.current_latest }}
           PROMOTE: ${{ inputs.promote_latest }}
-          EXISTS: ${{ steps.state.outputs.exists }}
         run: |
-          args=(plan --tag "$TAG" --gate-json /tmp/gate.json)
-          if [ -n "$CURRENT_LATEST" ]; then args+=(--current-latest "$CURRENT_LATEST"); fi
+          args=(plan --tag "$TAG" --gate-json /tmp/gate.json --state-json /tmp/state.json)
+          if [ -f /tmp/floor.json ]; then args+=(--floor-json /tmp/floor.json); fi
           if [ "$PROMOTE" = "true" ]; then args+=(--promote-latest); fi
-          if [ "$EXISTS" = "true" ]; then args+=(--exists); fi
           python3 .github/scripts/release_record.py "${args[@]}"
 
       - name: Execute, or print what would run when dry_run is on
@@ -130,7 +139,7 @@ jobs:
           DRY_RUN: ${{ inputs.dry_run }}
         run: |
           if [ "$ACTION" = "skip" ]; then
-            echo "the artifact gate refused this record; nothing was written" >&2
+            echo "the artifact gate or the state read refused this record; nothing was written" >&2
             exit 1
           fi
           if [ "$DRY_RUN" = "true" ]; then
