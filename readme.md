@@ -54,6 +54,28 @@ pip install pyodps_catalog==0.4.0   # 或锁定版本
 ### Python
 * 表操作示例：[test_table.py](example/python/test_table.py)
 
+### 示例用例与 CI
+
+`example/` 下的用例都会真实访问服务（建表、改表、删表），需要显式给出凭据。没有凭据时它们跳过而不是失败，
+这样 PR 门禁（`.github/workflows/pr.yml`）可以在不带任何密钥的 fork 上构建三条语言线并执行用例。
+
+| 环境变量 | 说明 |
+| --- | --- |
+| `ALIBABA_CLOUD_ACCESS_KEY_ID` / `ALIBABA_CLOUD_ACCESS_KEY_SECRET` | 必填 |
+| `CATALOG_ENDPOINT` | Catalog API 端点，如 `catalogapi.ap-southeast-5.maxcompute.aliyun.com`；Java/Go 侧未设置时回落到该值 |
+| `odps_endpoint` | 仅 `*_odps_endpoint` 用例：ODPS 服务端点，SDK 通过路由 API 惰性解析 Catalog 端点 |
+| `PROJECT` | 具备建表权限的项目 |
+| `CATALOG_TABLE_NAME` | 可选，默认 `test_table` |
+
+```bash
+cd example/go && go test -v ./...                                  # 无凭据时逐条 skip
+cd example/java && mvn -B test                                     # 无凭据时逐类 skip
+cd example/python && python test_table.py                          # 脚本式，无凭据时打印 SKIP 后退出
+```
+
+`example/python/test_catalog_api.py` 仍是脚本式用例（函数签名带 `client` / `project_id` 参数但未提供
+pytest fixture），所以 CI 只做 `pytest --collect-only`，接上 fixture 之后才真正执行。
+
 ## 编译指南
 
 ### 前置条件

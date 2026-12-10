@@ -22,6 +22,7 @@ package _go
 
 import (
 	"fmt"
+	"os"
 	"strings"
 	"testing"
 
@@ -30,18 +31,36 @@ import (
 	"github.com/stretchr/testify/assert"
 )
 
-const (
-	endpoint  = ""
-	accessId  = ""
-	accessKey = ""
-	project   = ""
-	tableName = "test_table"
+// Live-service configuration. CI runs this package without credentials, so every
+// case skips (see setUp) until the environment provides them:
+//
+//	ALIBABA_CLOUD_ACCESS_KEY_ID / ALIBABA_CLOUD_ACCESS_KEY_SECRET
+//	CATALOG_ENDPOINT  e.g. catalogapi.ap-southeast-5.maxcompute.aliyun.com
+//	PROJECT           a project the credentials may create tables in
+//	CATALOG_TABLE_NAME  optional, defaults to test_table
+var (
+	endpoint  = os.Getenv("CATALOG_ENDPOINT")
+	accessId  = os.Getenv("ALIBABA_CLOUD_ACCESS_KEY_ID")
+	accessKey = os.Getenv("ALIBABA_CLOUD_ACCESS_KEY_SECRET")
+	project   = os.Getenv("PROJECT")
+	tableName = envOr("CATALOG_TABLE_NAME", "test_table")
 )
+
+func envOr(key, fallback string) string {
+	if v := os.Getenv(key); v != "" {
+		return v
+	}
+	return fallback
+}
 
 var catalogClient *client.Client
 var basicTable *client.Table
 
 func setUp(t *testing.T) {
+	if accessId == "" || accessKey == "" || endpoint == "" || project == "" {
+		t.Skip("set ALIBABA_CLOUD_ACCESS_KEY_ID / ALIBABA_CLOUD_ACCESS_KEY_SECRET / CATALOG_ENDPOINT / PROJECT to run this live-service example")
+	}
+
 	var config openapi.Config
 	config.SetAccessKeyId(accessId)
 	config.SetAccessKeySecret(accessKey)
