@@ -30,6 +30,7 @@ import com.aliyun.teautil.Common;
 import com.google.common.collect.ImmutableList;
 import org.apache.commons.lang.StringUtils;
 import org.junit.Assert;
+import org.junit.Assume;
 import org.junit.BeforeClass;
 import org.junit.Test;
 import org.slf4j.Logger;
@@ -41,18 +42,38 @@ import java.util.List;
 
 public class TableTest {
     private static Logger logger = LoggerFactory.getLogger(TableTest.class);
+
+    private static String envOr(String key, String fallback) {
+        String value = System.getenv(key);
+        return (value == null || value.trim().isEmpty()) ? fallback : value.trim();
+    }
+
     private static String projectId = "dingxin_volume";
     private static com.aliyun.odps.catalog.Client catalogClient;
     private static Table sBasicTable = new Table();
     private static Table mTable;
 
+    /**
+     * Live-service configuration. CI has no credentials, so the whole class is
+     * skipped (JUnit Assume) unless they are provided explicitly:
+     *   ALIBABA_CLOUD_ACCESS_KEY_ID / ALIBABA_CLOUD_ACCESS_KEY_SECRET
+     *   CATALOG_ENDPOINT (optional, defaults to the public catalog endpoint below)
+     *   PROJECT (optional, defaults to the project this example was written for)
+     */
     @BeforeClass
     public static void SetUp() throws Exception {
+        String accessKeyId = envOr("ALIBABA_CLOUD_ACCESS_KEY_ID", "");
+        String accessKeySecret = envOr("ALIBABA_CLOUD_ACCESS_KEY_SECRET", "");
+        Assume.assumeTrue(
+            "set ALIBABA_CLOUD_ACCESS_KEY_ID / ALIBABA_CLOUD_ACCESS_KEY_SECRET / CATALOG_ENDPOINT to run this live-service example",
+            !accessKeyId.isEmpty() && !accessKeySecret.isEmpty());
+
         Config config = new Config();
-        config.setEndpoint("catalogapi.ap-southeast-5.maxcompute.aliyun.com");
-        config.setAccessKeyId("");
-        config.setAccessKeySecret("");
+        config.setEndpoint(envOr("CATALOG_ENDPOINT", "catalogapi.ap-southeast-5.maxcompute.aliyun.com"));
+        config.setAccessKeyId(accessKeyId);
+        config.setAccessKeySecret(accessKeySecret);
         catalogClient = new com.aliyun.odps.catalog.Client(config);
+        projectId = envOr("PROJECT", projectId);
 
         // create table before update
         String sTableName = "test_table";
